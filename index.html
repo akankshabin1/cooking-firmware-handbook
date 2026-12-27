@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="An introduction to embedded firmware for automated cooking machines.">
+<title>Cooking Machine Firmware Handbook</title>
+<style>
+:root{--ink:#18342c;--muted:#4b675d;--green:#00674f;--line:#d5e5d9;--pale:#edf6ee}
+*{box-sizing:border-box}body{margin:0;background:#f5f7f1;color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{max-width:1010px;margin:auto;padding:clamp(.75rem,3.5vw,2.5rem)}
+header,section{background:#fff;border:1px solid var(--line);border-radius:15px;padding:clamp(.95rem,3vw,2rem);margin-bottom:1rem;scroll-margin-top:1rem}
+header{background:linear-gradient(130deg,#fff 50%,#e4f4e9)}h1,h2,h3{line-height:1.18;letter-spacing:-.025em}
+h1{font-size:clamp(2.1rem,5.5vw,3.55rem);max-width:16ch;margin:.15em 0 .3em}
+h2{font-size:clamp(1.5rem,3.3vw,2.15rem);margin:.1rem 0 .7rem}h3{font-size:1.18rem;margin:1.3rem 0 .5rem}
+p,li,td,th{overflow-wrap:anywhere}p{margin:.55rem 0 .8rem}
+a{color:var(--green);text-underline-offset:.18em}a:focus-visible,select:focus-visible{outline:3px solid #228b69;outline-offset:2px}
+nav{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem}
+nav a{font-weight:690;background:white;border:1px solid var(--line);padding:.35rem .55rem;border-radius:7px;text-decoration:none}
+.path{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.5rem;margin:.9rem 0}
+.path>div,.fork>div{border:1px solid var(--line);background:var(--pale);padding:.62rem;border-radius:8px;min-width:0}
+.path strong,.fork strong{display:block;color:var(--green)}ol,ul{padding-left:1.35rem}
+.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.94rem}th,td{padding:.48rem;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}thead{background:var(--pale)}
+pre{overflow:auto;background:#1a382e;color:#e4f5e8;border-radius:8px;padding:.9rem}
+code{font-family:Consolas,monospace}.decision{border:1px solid var(--line);padding:.65rem;border-radius:9px;margin:.65rem 0}
+.decision b{display:block;margin:0 0 .45rem}.fork{display:grid;grid-template-columns:1fr 1fr;gap:.45rem}
+.lab{margin:.9rem 0;padding:.72rem;background:var(--pale);border-radius:8px}
+.lab label{display:block;font-weight:700}select{width:min(100%,25rem);font:inherit;padding:.35rem;margin:.3rem 0;background:white;border:1px solid #9ebaaa;border-radius:6px}
+footer{color:var(--muted);font-size:.86rem}
+@media(max-width:620px){.path{grid-template-columns:repeat(2,minmax(0,1fr))}.fork{grid-template-columns:1fr}}
+</style></head><body><main>
+<header><h1>Cooking machine firmware handbook</h1><p>A beginner’s guide to how a cooking request travels from the host interface to embedded hardware and back. All command and timing examples are fictional.</p>
+<nav aria-label="Chapters"><a href="#boot">Power-on</a><a href="#serial">UART</a><a href="#motion">Stirrer flow</a><a href="#assemblies">Assemblies</a><a href="#debugging">Troubleshooting</a></nav></header>
+<section id="boot"><h2>From power-on to a recipe step</h2>
+<div class="path"><div><strong>Reset</strong>Prepare the stack and memory.</div><div><strong>Configure</strong>Set up clocks, pins, timers and serial.</div><div><strong>Check</strong>Establish safe output and read sensors.</div><div><strong>Run</strong>Accept and report one operation.</div></div>
+<p>The host decides recipe order. The embedded controller validates each request and operates the hardware. The foreground can be inside an assembly operation while interrupt handlers receive bytes or count sensor pulses. An early boot message shows the controller is communicating. Homing and other readiness checks can follow.</p>
+</section>
+<section id="serial"><h2>Follow a UART command</h2>
+<p>UART settings describe the byte framing. The application protocol specifies the message format, characters, and reply behavior. Here is an invented protocol with a separate execute message.</p>
+<pre><code>Host → controller  MIX direction=cw setting=25
+Controller → host  REQUEST_RECEIVED
+Host → controller  EXECUTE_REQUEST
+Controller → host  ACTION_STARTED</code></pre>
+<ol><li>Receive interrupts move bytes into a buffer. The parser checks frame completion and validates the fields.</li><li>The foreground takes a confirmed request and selects its operation. A receive acknowledgment and a motor action occur at different points.</li><li>The operation reports progress and a result. A transmit queue holds formatted records until the transmitter has room. A finished slot can be released once transmission completes.</li></ol>
+<p>A motor can keep running after the command that started it returns. Track command-busy state and motor-motion state separately.</p></section>
+<section id="motion"><h2>Stirrer start and update flowchart</h2>
+<div class="decision"><b>Is the request valid and ready to execute?</b><div class="fork"><div><strong>Yes → Read motion state</strong>Check the requested direction and setting.</div><div><strong>No → Report the reason</strong>Return the invalid-input or busy result.</div></div></div>
+<div class="decision"><b>Is the blade already running?</b><div class="fork"><div><strong>Yes → Validate the update</strong>Reuse the current position if valid. A reversal follows the motor driver’s documented transition rules.</div><div><strong>No → Prepare first start</strong>Check required components and move to the working position.</div></div></div>
+<div class="decision"><b>Did the checks pass, with pause clear?</b><div class="fork"><div><strong>Yes → Apply the request</strong>Set direction and PWM, then check feedback where available.</div><div><strong>No → Run the stop path</strong>Distinguish a pause from a failed check or motion fault.</div></div></div>
+<div class="lab"><label for="route-choice">Try a scenario</label><select id="route-choice"><option value="first">First clockwise start</option><option value="active">Speed update while already stirring</option><option value="pause">Pause during positioning</option><option value="fault">Feedback does not arrive</option></select>
+<p id="route-result" role="status">The controller checks the required components, moves the blade to its working position, and applies the requested direction and drive setting.</p></div>
+</section>
+<section id="assemblies">
+<h2>How the cooking assemblies work together</h2>
+<p>A recipe step becomes a request to an assembly such as the heater, stirrer, or dispenser. The controller checks whether the assembly can act, sends a signal to its driver, and looks for feedback. The available feedback depends on the design. A position switch can confirm that a slider reached an end stop. An encoder can show how far a shaft turned.</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Assembly</th><th scope="col">What moves or changes</th><th scope="col">What to look for</th></tr></thead>
+<tbody>
+<tr><th scope="row">Stirrer</th><td>A positioning actuator can lower a blade or paddle. A separate motor rotates it.</td><td>Track blade position and requested rotation separately. If the design measures rotation, use that feedback to distinguish a running motor from a stalled one.</td></tr>
+<tr><th scope="row">Ingredient dispenser</th><td>A platform stages the chosen compartment. A pusher or gate releases the ingredient.</td><td>Confirm alignment before release. Check that the pusher has retracted before moving the platform again.</td></tr>
+<tr><th scope="row">Spice dispenser</th><td>A selector indexes a compartment. A cam, auger, or gate performs a dispense cycle.</td><td>Track compartment selection and dispense-cycle completion separately. A completed cycle confirms actuator movement. Measuring the delivered amount requires additional evidence.</td></tr>
+<tr><th scope="row">Liquid dispenser</th><td>A pump moves liquid. Some designs use encoder pulses to estimate the dose.</td><td>Compare the accumulated pulses with the calibrated target. Check for missing pulses, timeout, and whether the line is primed if the design requires it.</td></tr>
+<tr><th scope="row">Heater</th><td>A driver receives a power or level request. A sensor supplies temperature feedback.</td><td>Keep requested power, reported power, and measured temperature distinct. Each answers a different question.</td></tr>
+<tr><th scope="row">Auxiliaries</th><td>Fans move air, lights illuminate compartments, and switches report conditions such as an open door.</td><td>A fan setting is an output. A door reading is an input. Whether either affects a recipe step depends on the controller's design.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Follow three example requests</h3>
+<ol>
+<li><strong>Start or change stirring.</strong> From idle, the controller checks the start conditions, moves to the working position if needed, then commands rotation. During active stirring, it can reuse the working position and update the speed. A direction reversal may require a ramp-down or stopping first, depending on the motor and driver.</li>
+<li><strong>Dispense a selected ingredient.</strong> The controller moves the platform, confirms the selected position, actuates the pusher, checks the end of travel, and retracts it. If positioning times out, the release step stays pending and the controller reports where the operation stopped. The same distinction applies to a spice selector and its separate dispensing mechanism.</li>
+<li><strong>Dose a liquid and check heating.</strong> In a pulse-counting pump design, multiply the requested volume by the calibrated pulses per unit of volume and round to a whole pulse. The pulse count estimates delivery. A measured volume is a separate check. If heating is also active, the heater may confirm the requested level while the pan is still warming. The recipe can use a fresh temperature sample to decide when to advance.</li>
+</ol>
+
+<p>When tracing a problem, write down the request, the last action issued, and the feedback that followed. That sequence helps locate the first step that behaved differently from what the recipe expected.</p>
+</section>
+<section id="debugging">
+  <h2>Debug from the command to the hardware</h2>
+  <p>Trace one request through four checkpoints: the bytes received, the command accepted, the output applied, and the motion measured. If a checkpoint has the expected result, move on to the next one. Capture events with timestamps in a simulator or with test instrumentation so you can see the order in which they happened.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>Four common faults in a small embedded controller</caption>
+      <thead>
+        <tr><th scope="col">Symptom</th><th scope="col">What to check</th><th scope="col">What the result tells you</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">The terminal shows what I typed, and nothing happens</th>
+          <td>Turn off local echo and capture the receive stream. If the device returns the bytes, look for a separate response that says whether it accepted the command. Then check the command terminator and field parsing.</td>
+          <td>Local echo is produced by the terminal. A device echo can confirm that bytes arrived. An acceptance message confirms the parser recognized a request. A later completion message or sensor measurement can confirm the result.</td>
+        </tr>
+        <tr>
+          <th scope="row">An event happens at the wrong interval</th>
+          <td>Find the clock actually feeding the timer, the divider, and the compare value. Measure a periodic event with a trace timestamp or logic analyzer. Check how many timer events the scheduler counts before it runs the action.</td>
+          <td>If the timer event itself is off, inspect its clock, divider, and counting mode. If the event is right and the scheduled action is off, inspect the software's event count and whether it handles missed events.</td>
+        </tr>
+        <tr>
+          <th scope="row">A motion command is accepted, and feedback stays flat</th>
+          <td>Record both the driver output request and the feedback counter over the same time window. On a simulated input, inject a known pulse sequence and compare the expected count with the count read by the application.</td>
+          <td>A working simulated sequence narrows the investigation to the physical motion and sensor signal path. A failed simulated sequence points toward input configuration, capture, or how the application reads the count.</td>
+        </tr>
+        <tr>
+          <th scope="row">A status flag and physical motion disagree</th>
+          <td>Record the requested state, status flag, driver enable state, and measured motion before and after one stop request. Check which function owns each transition and when it runs.</td>
+          <td>A cleared flag describes a software transition. A disabled output describes a driver transition. Feedback describes physical motion. Each may update at a different time, so one timestamped trace can reveal whether the delay is in scheduling, output handling, or physical deceleration.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Work one timer example by hand</h3>
+  <p>Suppose a simulated timer receives a 1 MHz input clock, divides it by 8, and counts from 0 through 124 before raising an event and resetting. That mode takes 125 divided-clock cycles per event. The event period is <code>125 × 8 ÷ 1,000,000 = 1 ms</code>. A software task that runs every 10 such events has a 10 ms target interval. Counting modes vary, so check when the selected timer resets and signals the interrupt.</p>
+
+  <h3>Follow one stop request</h3>
+  <ol>
+    <li>Confirm that the receiver recorded the complete stop command and the parser reported acceptance.</li>
+    <li>Record when the scheduler handled the request and which code changed the motion request and driver output.</li>
+    <li>Record the feedback until motion stops. Compare that timestamp with the flag and output transitions.</li>
+    <li>Repeat the same trace after changing one condition, such as when the stop arrives relative to a timer event. Compare the first checkpoint that changed.</li>
+  </ol>
+</section>
+<footer>General embedded-systems teaching examples.</footer>
+</main><script>
+const routeDescriptions={
+first:"The controller checks the required components, moves the blade to its working position, and applies the requested direction and drive setting.",
+active:"A new request is accepted after the previous command returns. The blade is still moving. Check the current position and other required inputs before reapplying the drive setting.",
+pause:"A stop or pause request arrives during positioning. The motion loop observes it, exits through cleanup, and reports that the action was interrupted.",
+fault:"The controller applied drive but expected pulses did not arrive. Check PWM and enable separately from the feedback circuit and mechanical load."
+};
+const routeChoice=document.getElementById("route-choice");
+routeChoice.addEventListener("change",()=>{document.getElementById("route-result").textContent=routeDescriptions[routeChoice.value];});
+</script></body></html>
